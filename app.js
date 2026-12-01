@@ -346,6 +346,43 @@ function updateOfficerBonus(val) {
   calculateSavings();
 }
 
+// 타임존 오차 없는 로컬 날짜 파싱/포맷 및 복무 개월 수 계산 헬퍼
+function parseLocalDate(str) {
+  if (!str) return null;
+  const parts = str.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
+  return new Date(parts[0], parts[1] - 1, parts[2]);
+}
+
+function formatLocalDate(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function getTotalServiceMonths() {
+  const branchSelect = document.getElementById("branch-select");
+  const defaultMonths = currentRole === "soldier" ? 18 : 28;
+  const enlistDateVal = document.getElementById("enlist-date")?.value;
+  const dischargeDateVal = document.getElementById("discharge-date")?.value;
+
+  if (enlistDateVal && dischargeDateVal) {
+    const start = parseLocalDate(enlistDateVal);
+    const end = parseLocalDate(dischargeDateVal);
+    if (start && end) {
+      // 전역일은 말일 포함 기준이므로 +1일 하여 개월 수 오차(예: 12/01~05/31 = 17개월로 줄어드는 문제) 방지
+      const endInclusive = new Date(end.getFullYear(), end.getMonth(), end.getDate() + 1);
+      const diffMonths = (endInclusive.getFullYear() - start.getFullYear()) * 12 + (endInclusive.getMonth() - start.getMonth());
+      if (diffMonths > 0) return diffMonths;
+    }
+  }
+  if (branchSelect && branchSelect.value !== "custom") {
+    return parseInt(branchSelect.value, 10) || defaultMonths;
+  }
+  return defaultMonths;
+}
+
 function handleBranchChange() {
   const branchSelect = document.getElementById("branch-select");
   const enlistInput = document.getElementById("enlist-date");
@@ -357,12 +394,12 @@ function handleBranchChange() {
   }
 
   const months = parseInt(branchSelect.value, 10);
-  if (enlistInput.value) {
-    const enlistDate = new Date(enlistInput.value);
-    const dischargeDate = new Date(enlistDate);
-    dischargeDate.setMonth(dischargeDate.getMonth() + months);
-    dischargeDate.setDate(dischargeDate.getDate() - 1);
-    dischargeInput.value = dischargeDate.toISOString().split("T")[0];
+  if (enlistInput && enlistInput.value) {
+    const enlistDate = parseLocalDate(enlistInput.value);
+    if (enlistDate) {
+      const dischargeDate = new Date(enlistDate.getFullYear(), enlistDate.getMonth() + months, enlistDate.getDate() - 1);
+      dischargeInput.value = formatLocalDate(dischargeDate);
+    }
   }
   calculateSavings();
 }
@@ -371,20 +408,7 @@ function handleBranchChange() {
 // 3. 목돈 계산 메인 함수
 // ==========================================
 function calculateSavings() {
-  const branchSelect = document.getElementById("branch-select");
-
-  let totalMonths = currentRole === "soldier" ? 18 : 28;
-  const enlistDateVal = document.getElementById("enlist-date").value;
-  const dischargeDateVal = document.getElementById("discharge-date").value;
-
-  if (enlistDateVal && dischargeDateVal) {
-    const start = new Date(enlistDateVal);
-    const end = new Date(dischargeDateVal);
-    const diffMonths = (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
-    totalMonths = diffMonths > 0 ? diffMonths : parseInt(branchSelect.value, 10) || totalMonths;
-  } else if (branchSelect.value !== "custom") {
-    totalMonths = parseInt(branchSelect.value, 10);
-  }
+  const totalMonths = getTotalServiceMonths();
 
   let totalPrincipal = 0;
   let totalInterest = 0;
@@ -451,7 +475,9 @@ function calculateSavings() {
 
 // 차트 렌더링
 function renderSavingsChart(months, thirdTotalAmount) {
-  const ctx = document.getElementById("savingsChart").getContext("2d");
+  const canvas = document.getElementById("savingsChart");
+  if (!canvas || typeof Chart === "undefined") return;
+  const ctx = canvas.getContext("2d");
   const labels = [];
   const principalData = [];
   const interestData = [];
@@ -571,15 +597,8 @@ function updateDDayAndProgress() {
   const dischargeVal = dischargeInput.value;
   if (!enlistVal || !dischargeVal) return;
 
-  // 타임존 왜곡 없이 로컬 날짜 자정 생성 함수
-  const parseDateOnly = (str) => {
-    if (!str) return null;
-    const parts = str.split("-").map(Number);
-    return new Date(parts[0], parts[1] - 1, parts[2]);
-  };
-
-  const start = parseDateOnly(enlistVal);
-  const end = parseDateOnly(dischargeVal);
+  const start = parseLocalDate(enlistVal);
+  const end = parseLocalDate(dischargeVal);
   if (!start || !end) return;
 
   const today = new Date();
@@ -594,10 +613,7 @@ function updateDDayAndProgress() {
   const remainingDays = Math.round((end.getTime() - today.getTime()) / oneDayMs);
 
   // 총 복무 개월 수
-  const diffMonths = (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
-  const branchSelect = document.getElementById("branch-select");
-  const defaultMonths = currentRole === "soldier" ? 18 : 28;
-  const totalMonths = diffMonths > 0 ? diffMonths : (branchSelect && branchSelect.value !== "custom" ? parseInt(branchSelect.value, 10) : defaultMonths);
+  const totalMonths = getTotalServiceMonths();
 
   // 날짜 문자열 포맷팅 (YYYY.MM.DD)
   const pad = (n) => String(n).padStart(2, "0");
@@ -788,17 +804,14 @@ function presetDDaySample(type) {
   if (type === "half") {
     // 복무 50% 시점: 입대일을 약 (months / 2)개월 전으로 설정
     const halfMonths = Math.floor(months / 2);
-    const pastEnlist = new Date(today);
-    pastEnlist.setMonth(pastEnlist.getMonth() - halfMonths);
-    enlistInput.value = pastEnlist.toISOString().split("T")[0];
+    const pastEnlist = new Date(today.getFullYear(), today.getMonth() - halfMonths, today.getDate());
+    enlistInput.value = formatLocalDate(pastEnlist);
 
-    const futureDischarge = new Date(pastEnlist);
-    futureDischarge.setMonth(futureDischarge.getMonth() + months);
-    futureDischarge.setDate(futureDischarge.getDate() - 1);
-    dischargeInput.value = futureDischarge.toISOString().split("T")[0];
+    const futureDischarge = new Date(pastEnlist.getFullYear(), pastEnlist.getMonth() + months, pastEnlist.getDate() - 1);
+    dischargeInput.value = formatLocalDate(futureDischarge);
   } else if (type === "reset") {
     // 오늘 입대 기준으로 초기화
-    enlistInput.value = today.toISOString().split("T")[0];
+    enlistInput.value = formatLocalDate(today);
     handleBranchChange();
   }
 
@@ -1290,7 +1303,7 @@ function handleCreateGoal(e) {
 // 도넛 차트 업데이트
 function updateGoalsDonutChart() {
   const ctx = document.getElementById("goalsChart");
-  if (!ctx) return;
+  if (!ctx || typeof Chart === "undefined") return;
 
   const labels = goalsList.map(g => (g.category_icon ? g.category_icon + " " : "") + g.title);
   const data = goalsList.map(g => g.allocated_amount);
@@ -1368,7 +1381,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   const today = new Date();
   const enlistInput = document.getElementById("enlist-date");
   if (enlistInput && !enlistInput.value) {
-    enlistInput.value = today.toISOString().split("T")[0];
+    enlistInput.value = formatLocalDate(today);
   }
 
   setUserRole("soldier");
